@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+file-server = { path = "./file-server" }
+config = { path = "./config" }
+animx-builder = { path = "./animx-builder" }
+smol = "2.0.2"

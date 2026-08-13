@@ -1,0 +1,13 @@
+[package]
+name = "resonite-package"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bson = "3.1.0"
+serde = "1.0.229"
+zip = "8.6.0"
+config = { path = "../config" }
+brotli = "8.0.4"
+smol = "2.0.2"
+serde_json = "1.0.151"

@@ -1,0 +1,9 @@
+[package]
+name = "file-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+easy-upnp = "0.3.2"
+smol = "2.0.2"
+tide = "0.16.0"
