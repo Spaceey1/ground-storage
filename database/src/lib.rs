@@ -1,8 +1,25 @@
-use std::{error::Error, fmt::Display};
+#[cfg(test)]
+mod tests;
+
+use resonite_package::{self, Package};
+use std::{error::Error, fmt::Display, io::ErrorKind, path::Path};
 
 use crate::migrations::migrations;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 mod migrations;
+
+pub struct Item {
+    id: i64,
+    folder_id: Option<i64>,
+    pub main_asset_hash: String,
+    pub name: String,
+}
+
+impl Item {
+    pub fn get_id(&self) -> i64 {
+        self.id
+    }
+}
 
 #[derive(Debug)]
 pub enum OpenDatabaseError {
@@ -33,9 +50,187 @@ impl From<rusqlite_migration::Error> for OpenDatabaseError {
     }
 }
 
-pub fn open_database(path: &str) -> Result<Connection, OpenDatabaseError> {
+pub fn open_database<P>(path: P) -> Result<Connection, OpenDatabaseError>
+where
+    P: AsRef<Path>,
+{
     let mut conn = Connection::open(path)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrations().to_latest(&mut conn)?;
     Ok(conn)
+}
+
+#[derive(Debug)]
+pub enum SavePackageError {
+    DatabaseError(rusqlite::Error),
+    FsError(std::io::Error),
+    FolderDoesntExist,
+}
+
+impl Display for SavePackageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FsError(e) => write!(f, "Error while writing item: {e}"),
+            Self::FolderDoesntExist => write!(f, "Folder you're trying to save into doesn't exist"),
+            Self::DatabaseError(e) => write!(f, "Error while interacting with the database: {e}"),
+        }
+    }
+}
+
+impl Error for SavePackageError {}
+
+impl From<rusqlite::Error> for SavePackageError {
+    fn from(value: rusqlite::Error) -> Self {
+        SavePackageError::DatabaseError(value)
+    }
+}
+
+impl From<std::io::Error> for SavePackageError {
+    fn from(value: std::io::Error) -> Self {
+        SavePackageError::FsError(value)
+    }
+}
+
+pub fn save_package(
+    conn: &mut Connection,
+    package: &Package,
+    folder: Option<&Folder>,
+) -> Result<Item, SavePackageError> {
+    let t = conn.transaction()?;
+    let folder_id = folder.map(|folder| folder.id);
+    t.execute(
+        "INSERT INTO items (folder_id, name, root) VALUES (?1, ?2, ?3)",
+        params![folder_id, package.name, package.item_asset.hash],
+    )?;
+    let main_hash = package.item_asset.hash.clone();
+    let item_id = t.last_insert_rowid();
+    for asset in package.assets.iter() {
+        t.execute(
+            "INSERT INTO assets (hash) VALUES (?1)",
+            [asset.hash.clone()],
+        )?;
+        let id = t.last_insert_rowid();
+        t.execute(
+            "INSERT INTO asset_items (asset_id, item_id) VALUES (?1, ?2)",
+            [id, item_id],
+        )?;
+        let path = asset
+            .get_path()
+            .ok_or(SavePackageError::FsError(std::io::Error::other(
+                "Error while getting storage path for assets",
+            )))?;
+        if let Err(e) = std::fs::write(path, &asset.data) {
+            match e.kind() {
+                ErrorKind::AlreadyExists => continue,
+                _ => return Err(SavePackageError::FsError(e)),
+            }
+        }
+    }
+    let path = package
+        .item_asset
+        .get_path()
+        .ok_or(SavePackageError::FsError(std::io::Error::other(
+            "Error while getting storage path for items",
+        )))?;
+    std::fs::write(path, &package.item_asset.data)?;
+    t.commit()?;
+    Ok(Item {
+        id: item_id,
+        main_asset_hash: main_hash,
+        name: package.name.clone(),
+        folder_id,
+    })
+}
+
+pub struct Folder {
+    id: i64,
+    parent_id: Option<i64>,
+    pub name: String,
+}
+
+impl Folder {
+    pub fn get_id(&self) -> i64 {
+        self.id
+    }
+}
+
+pub fn create_folder(
+    conn: &mut Connection,
+    name: String,
+    parent: Option<&Folder>,
+) -> Result<Folder, rusqlite::Error> {
+    let parent_id = parent.map(|p| p.id);
+    conn.execute(
+        "INSERT INTO folders (name, parent_folder_id) VALUES (?1, ?2)",
+        params![name, parent_id],
+    )?;
+    let folder_id = conn.last_insert_rowid();
+    Ok(Folder {
+        id: folder_id,
+        parent_id,
+        name,
+    })
+}
+
+pub struct FolderContents {
+    pub items: Vec<Item>,
+    pub folders: Vec<Folder>,
+}
+
+pub fn read_folder(
+    conn: &mut Connection,
+    folder: Option<&Folder>,
+) -> Result<FolderContents, rusqlite::Error> {
+    let folder_id = folder.map(|folder| folder.id);
+    let mut query = conn.prepare("SELECT id, name FROM folders WHERE parent_folder_id IS ?1")?;
+    let folder_iter = query.query_map([folder_id], |row| {
+        Ok(Folder {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            parent_id: folder_id,
+        })
+    })?;
+    let folders = folder_iter.collect::<Result<Vec<Folder>, rusqlite::Error>>()?;
+
+    let mut query = conn.prepare("SELECT id, name, root FROM items where folder_id IS ?1")?;
+    let item_iiter = query.query_map([folder_id], |row| {
+        Ok(Item {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            main_asset_hash: row.get(2)?,
+            folder_id,
+        })
+    })?;
+    let items = item_iiter.collect::<Result<Vec<Item>, rusqlite::Error>>()?;
+
+    Ok(FolderContents { items, folders })
+}
+
+pub fn get_parent(
+    conn: &mut Connection,
+    folder: &Folder,
+) -> Result<Option<Folder>, rusqlite::Error> {
+    if let Some(id) = folder.parent_id {
+        let found_folder =
+            conn.query_one("SELECT name, parent_folder_id WHERE id IS ?1", [id], |f| {
+                Ok(Folder {
+                    id,
+                    name: f.get(0)?,
+                    parent_id: f.get(1)?,
+                })
+            })?;
+        Ok(Some(found_folder))
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn get_folder_by_id(conn: &mut Connection, id: i64) -> Result<Folder, rusqlite::Error> {
+    conn.query_one("SELECT name, parent_folder_id WHERE id IS ?1", [id], |f| {
+        Ok(Folder {
+            id,
+            name: f.get(0)?,
+            parent_id: f.get(1)?,
+        })
+    })
 }

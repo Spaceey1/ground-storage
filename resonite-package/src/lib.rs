@@ -12,13 +12,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use config::get_asset_store_path;
+use config::{get_asset_store_path, get_item_store_path};
 
 use crate::FileCorruptError::{BsonError, JsonError};
 
 #[derive(Debug, PartialEq)]
-pub struct ItemRecord<'a> {
-    pub data: &'a Asset,
+pub struct ItemAsset {
+    pub data: Vec<u8>,
+    pub hash: String,
+}
+
+impl ItemAsset {
+    pub fn get_path(&self) -> Option<PathBuf> {
+        get_item_store_path().map(|p| p.join(&self.hash))
+    }
 }
 
 #[derive(PartialEq)]
@@ -34,14 +41,15 @@ impl std::fmt::Debug for Asset {
 }
 
 impl Asset {
-    fn get_path(&self) -> Option<PathBuf> {
+    pub fn get_path(&self) -> Option<PathBuf> {
         get_asset_store_path().map(|p| p.join(&self.hash))
     }
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Package {
-    main_item_asset_id: usize,
+    pub name: String,
+    pub item_asset: ItemAsset,
     pub assets: Vec<Asset>,
 }
 
@@ -67,11 +75,8 @@ impl From<bson::error::Error> for GetMainItemAssetError {
 }
 
 impl Package {
-    fn get_main_item_record_asset(&self) -> &Asset {
-        &self.assets[self.main_item_asset_id]
-    }
-    pub fn get_main_item_record(&self) -> Result<bson::Document, GetMainItemAssetError> {
-        let asset = std::io::Cursor::new(self.get_main_item_record_asset().data.clone());
+    pub fn get_main_item_asset_bson(&self) -> Result<bson::Document, GetMainItemAssetError> {
+        let asset = std::io::Cursor::new(self.item_asset.data.clone());
         let reader = read_bson_from_brson_bytes(asset)?;
         Ok(bson::Document::from_reader(reader)?)
     }
@@ -160,9 +165,19 @@ impl From<bson::error::Error> for PackageReadError {
     }
 }
 
-pub async fn read_package_from_file(path: PathBuf) -> Result<Package, PackageReadError> {
-    let archive_bytes = smol::fs::read(path).await?;
-    read_package_from_bytes(archive_bytes.as_ref())
+pub fn read_package_from_file<P: AsRef<Path>>(path: P) -> Result<Package, PackageReadError> {
+    let archive_bytes = std::fs::read(path.as_ref())?;
+    let name = path
+        .as_ref()
+        .file_name()
+        .ok_or(PackageReadError::FsError(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Bad file path",
+        )))?
+        .to_string_lossy()
+        .deref()
+        .to_string();
+    read_package_from_bytes(archive_bytes.as_ref(), name)
 }
 
 fn read_bson_from_brson_bytes<R: Read>(
@@ -171,24 +186,25 @@ fn read_bson_from_brson_bytes<R: Read>(
     let mut dummy = [0; 9];
     bytes
         .read_exact(&mut dummy)
-        .map(|_| GetMainItemAssetError::ImproperlyCompressed);
+        .map_err(|_| GetMainItemAssetError::ImproperlyCompressed)?;
     Ok(brotli::Decompressor::new(bytes, 1024))
 }
 
-pub fn read_package_from_bytes(archive_bytes: &[u8]) -> Result<Package, PackageReadError> {
+pub fn read_package_from_bytes(
+    archive_bytes: &[u8],
+    name: String,
+) -> Result<Package, PackageReadError> {
     let cursor = std::io::Cursor::new(archive_bytes);
     let mut archive = zip::ZipArchive::new(cursor)?;
     let mut assets: Vec<Asset> = Vec::new();
     let main_record_file = archive.by_path("/R-Main.record")?;
     let main_record: serde_json::Value = serde_json::from_reader(main_record_file)?;
-    let mut main_record_asset_id: Option<usize> = None;
-    let main_asset_path = Path::new("Assets").join(Path::new(
-        main_record
-            .get("assetUri")
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.strip_prefix("packdb:///"))
-            .ok_or(PackageReadError::FileCorrupt(FileCorruptError::Other))?,
-    ));
+    let main_asset_hash = main_record
+        .get("assetUri")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.strip_prefix("packdb:///"))
+        .ok_or(PackageReadError::FileCorrupt(FileCorruptError::Other))?;
+    let main_asset_path = Path::new("Assets").join(Path::new(main_asset_hash));
     for i in 0..archive.len() {
         let file = archive.by_index(i).unwrap();
         let path = file
@@ -209,21 +225,21 @@ pub fn read_package_from_bytes(archive_bytes: &[u8]) -> Result<Package, PackageR
                 data: asset_data,
                 hash: name,
             };
-            assets.push(new_asset);
-            if path == main_asset_path {
-                if main_record_asset_id.is_some() {
-                    return Err(PackageReadError::FileCorrupt(FileCorruptError::Other));
-                }
-                main_record_asset_id = Some(assets.len() - 1)
+            if path != main_asset_path {
+                assets.push(new_asset);
             }
         }
     }
+    let main_asset = archive.by_path(main_asset_path)?;
     let package = Package {
-        main_item_asset_id: main_record_asset_id.ok_or(PackageReadError::FileCorrupt(
-            FileCorruptError::ItemAssetMissing,
-        ))?,
+        name,
+        item_asset: ItemAsset {
+            #[allow(clippy::unbuffered_bytes)]
+            data: main_asset.bytes().collect::<Result<Vec<u8>, _>>()?,
+            hash: main_asset_hash.into(),
+        },
         assets,
     };
-    package.get_main_item_record()?; // check if unmodified package has valid bson for main asset
+    package.get_main_item_asset_bson()?; // check if unmodified package has valid bson for main asset
     Ok(package)
 }

@@ -205,4 +205,23 @@ impl Animation {
 
         Ok(buf)
     }
+    pub fn add_track_from_iter<T: AnimValue + 'static>(
+        mut self,
+        iter: impl Iterator<Item = T>,
+        node: String,
+        property: String,
+    ) -> Self {
+        let track = track_from_iter(iter, node, property);
+
+        self.tracks.push(Box::new(track));
+        self
+    }
+}
+
+pub fn track_from_iter<T: AnimValue>(iter: impl Iterator<Item = T>, node: String, property: String) -> AnimationTrack<T> {
+    let iter = iter.enumerate().map(|(i, v)| KeyFrame {
+        position: i as f32,
+        value: v,
+    });
+    AnimationTrack { node, property, keyframes: iter.collect() }
 }

@@ -1,8 +1,10 @@
-use crate::{Asset, Package, read_bson_from_brson_bytes, read_package_from_bytes};
+use smol::lock::RwLock;
+
+use crate::{Asset, ItemAsset, Package, read_bson_from_brson_bytes, read_package_from_bytes};
 #[test]
 fn known_package_parses() {
     let record_data = include_bytes!("./item_rec");
-    let main = Asset {
+    let main = ItemAsset {
         hash: "2466fe2ab57fe27dea26436daedcfd474f3a67226ce47fc2cb7ec51d6338b61a".into(),
         data: record_data.into(),
     };
@@ -10,11 +12,12 @@ fn known_package_parses() {
         {
             let bytes = include_bytes!("./Box.resonitepackage");
             println!("{}", bytes.len());
-            read_package_from_bytes(bytes).expect("when unpacking")
+            read_package_from_bytes(bytes, "test".to_string()).expect("when unpacking")
         },
         Package {
-            main_item_asset_id: 0,
-            assets: vec![main]
+            name: "test".to_string(),
+            item_asset: main,
+            assets: Vec::new()
         }
     );
 }

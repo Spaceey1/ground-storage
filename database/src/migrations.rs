@@ -16,7 +16,7 @@ pub fn migrations() -> Migrations<'static> {
             
             CREATE TABLE items(
               id INTEGER PRIMARY KEY,
-              folder_id INTEGER NOT NULL,
+              folder_id INTEGER,
               name TEXT NOT NULL,
               root TEXT NOT NULL,
               FOREIGN KEY(folder_id) REFERENCES folders(id)

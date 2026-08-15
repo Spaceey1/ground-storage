@@ -4,3 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+smol = "2.0.2"
+resonite-package = { path = "../resonite-package" }
+database = { path = "../database" }
+config = { path = "../config" }
+animx-builder = { path = "../animx-builder" }
+rusqlite = "0.40.2"
+tide = "0.16.0"
