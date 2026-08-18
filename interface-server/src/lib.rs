@@ -2,9 +2,13 @@ use std::{error::Error, path::PathBuf, str::FromStr, sync::LazyLock};
 
 use animx_builder::track_from_iter;
 use config::get_item_store_path;
-use database::{get_folder_by_id, open_database, read_folder};
+use database::{
+    FolderContents, create_folder, get_folder_by_id, get_items_by_search, open_database,
+    read_folder,
+};
 use resonite_package::{brson_from_bson, read_bson_from_brson_bytes, replace_packdbs_from_doc};
 use rusqlite::Connection;
+use serde::Deserialize;
 use smol::lock::Mutex;
 use tide::StatusCode::{self, InternalServerError, NotFound};
 
@@ -29,6 +33,8 @@ pub async fn start_server<T: networking::ConnectionGuard>(
     app.with(tide::log::LogMiddleware::new());
     app.at("/query/folderContent").get(get_folder);
     app.at("items/:name").get(get_item);
+    app.at("/addFolder").post(add_folder);
+    app.at("/query/search").get(search);
     tide::log::start();
     app.listen(addr).await
 }
@@ -47,6 +53,49 @@ impl From<Animation> for tide::Response {
 impl From<animx_builder::Animation> for Animation {
     fn from(value: animx_builder::Animation) -> Self {
         Animation(value)
+    }
+}
+
+impl From<FolderContents> for Animation {
+    fn from(value: FolderContents) -> Self {
+        let folder_ids = track_from_iter(
+            value.folders.iter().map(|f| f.get_id() as i32),
+            "folders".into(),
+            "id".into(),
+        );
+        let folder_names = track_from_iter(
+            value.folders.iter().map(|f| f.name.clone()),
+            "folders".into(),
+            "name".into(),
+        );
+        let item_ids = track_from_iter(
+            value.items.iter().map(|f| f.get_id() as i32),
+            "items".into(),
+            "id".into(),
+        );
+        let item_names = track_from_iter(
+            value.items.iter().map(|f| f.name.clone()),
+            "items".into(),
+            "name".into(),
+        );
+        let item_urls = track_from_iter(
+            value
+                .items
+                .iter()
+                .map(|f| format!("items/{}", f.main_asset_hash)),
+            "items".into(),
+            "url".into(),
+        );
+        animx_builder::Animation {
+            tracks: vec![
+                Box::new(folder_names),
+                Box::new(folder_ids),
+                Box::new(item_names),
+                Box::new(item_ids),
+                Box::new(item_urls),
+            ],
+        }
+        .into()
     }
 }
 
@@ -108,44 +157,44 @@ async fn get_item(req: tide::Request<State>) -> tide::Result<tide::Body> {
 async fn get_folder(req: tide::Request<State>) -> tide::Result<Animation> {
     let mut db = DB.lock().await;
     let folder_id: i64 = read_single_param(req, "folderId")?;
-    let folder = get_folder_by_id(&mut db, folder_id).ok();
+    let folder = get_folder_by_id(&mut db, folder_id)?;
     let folder_contents = to_internal(read_folder(&mut db, folder.as_ref()))?;
-    let folder_ids = track_from_iter(
-        folder_contents.folders.iter().map(|f| f.get_id() as i32),
+    let parent_id = if let Some(folder) = folder {
+        folder.get_parent_id().map(|id| id as i32).unwrap_or(0)
+    } else {
+        -1
+    };
+    let parent_folder = track_from_iter(
+        [parent_id].into_iter(),
         "folders".into(),
-        "id".into(),
+        "parentFolder".into(),
     );
-    let folder_names = track_from_iter(
-        folder_contents.folders.iter().map(|f| f.name.clone()),
+    let mut anim = Animation::from(folder_contents);
+    anim.0 = anim.0.add_track_from_iter(
+        [parent_id].into_iter(),
         "folders".into(),
-        "name".into(),
+        "parentFolder".into(),
     );
-    let item_ids = track_from_iter(
-        folder_contents.items.iter().map(|f| f.get_id() as i32),
-        "items".into(),
-        "id".into(),
-    );
-    let item_names = track_from_iter(
-        folder_contents.items.iter().map(|f| f.name.clone()),
-        "items".into(),
-        "name".into(),
-    );
-    let item_urls = track_from_iter(
-        folder_contents
-            .items
-            .iter()
-            .map(|f| format!("items/{}", f.main_asset_hash)),
-        "items".into(),
-        "url".into(),
-    );
-    Ok(animx_builder::Animation {
-        tracks: vec![
-            Box::new(folder_names),
-            Box::new(folder_ids),
-            Box::new(item_names),
-            Box::new(item_ids),
-            Box::new(item_urls),
-        ],
+    Ok(anim.into())
+}
+
+async fn add_folder(req: tide::Request<State>) -> tide::Result<String> {
+    #[derive(Deserialize, Debug)]
+    struct AddFolderParam {
+        #[serde(rename = "folderName")]
+        folder_name: String,
+        #[serde(rename = "folderId")]
+        folder_id: i64,
     }
-    .into())
+    let mut db = DB.lock().await;
+    let params = req.query::<AddFolderParam>()?;
+    let folder = get_folder_by_id(&mut db, params.folder_id)?;
+    let new = create_folder(&mut db, params.folder_name, folder.as_ref())?;
+    Ok(new.get_id().to_string())
+}
+
+async fn search(req: tide::Request<State>) -> tide::Result<Animation> {
+    let user_query: String = read_single_param(req, "query")?;
+    let mut db = DB.lock().await;
+    Ok(get_items_by_search(&mut db, &user_query)?.into())
 }

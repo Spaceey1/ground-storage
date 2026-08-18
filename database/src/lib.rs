@@ -5,7 +5,7 @@ use resonite_package::{self, Package};
 use std::{error::Error, fmt::Display, io::ErrorKind, path::Path};
 
 use crate::migrations::migrations;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 mod migrations;
 
 pub struct Item {
@@ -152,6 +152,9 @@ impl Folder {
     pub fn get_id(&self) -> i64 {
         self.id
     }
+    pub fn get_parent_id(&self) -> Option<i64> {
+        self.parent_id
+    }
 }
 
 pub fn create_folder(
@@ -225,12 +228,40 @@ pub fn get_parent(
     }
 }
 
-pub fn get_folder_by_id(conn: &mut Connection, id: i64) -> Result<Folder, rusqlite::Error> {
-    conn.query_one("SELECT name, parent_folder_id WHERE id IS ?1", [id], |f| {
-        Ok(Folder {
-            id,
-            name: f.get(0)?,
-            parent_id: f.get(1)?,
-        })
+pub fn get_folder_by_id(conn: &mut Connection, id: i64) -> Result<Option<Folder>, rusqlite::Error> {
+    conn.query_one(
+        "SELECT name, parent_folder_id FROM folders WHERE id IS ?1",
+        [id],
+        |f| {
+            Ok(Folder {
+                id,
+                name: f.get(0)?,
+                parent_id: f.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn get_items_by_search(
+    conn: &mut Connection,
+    user_query: &str,
+) -> Result<FolderContents, rusqlite::Error> {
+    let mut query =
+        conn.prepare("SELECT id, name, root, folder_id FROM items WHERE name LIKE ?1")?;
+    let search_pattern = format!("%{user_query}%");
+    let items: Result<Vec<Item>, rusqlite::Error> = query
+        .query_map([search_pattern], |row| {
+            Ok(Item {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                main_asset_hash: row.get(2)?,
+                folder_id: row.get(3)?,
+            })
+        })?
+        .collect();
+    Ok(FolderContents {
+        items: items?,
+        folders: Vec::new(),
     })
 }
