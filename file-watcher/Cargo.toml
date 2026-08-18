@@ -1,0 +1,12 @@
+[package]
+name = "file-watcher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+database = { path = "../database" }
+config = { path = "../config" }
+resonite-package = { path = "../resonite-package" }
+interface-server = { path = "../interface-server" }
+smol = "2.0.2"
+notify = "8.2.0"

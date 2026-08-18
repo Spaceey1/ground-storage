@@ -1,20 +1,34 @@
-use std::{error::Error, str::FromStr, sync::LazyLock};
+use std::{error::Error, path::PathBuf, str::FromStr, sync::LazyLock};
 
 use animx_builder::track_from_iter;
+use config::get_item_store_path;
 use database::{get_folder_by_id, open_database, read_folder};
-use rusqlite::{Connection, types::FromSql};
+use resonite_package::{brson_from_bson, read_bson_from_brson_bytes, replace_packdbs_from_doc};
+use rusqlite::Connection;
 use smol::lock::Mutex;
-use tide::StatusCode::{self, InternalServerError};
+use tide::StatusCode::{self, InternalServerError, NotFound};
 
-static DB: LazyLock<Mutex<Connection>> = LazyLock::new(|| {
+pub static DB: LazyLock<Mutex<Connection>> = LazyLock::new(|| {
     Mutex::new(open_database(config::get_data_path().unwrap().join("data.db")).unwrap())
 });
 
-pub async fn start_server(port: u16) -> std::io::Result<()> {
+#[derive(Clone, Debug)]
+struct State {
+    public_addr: String,
+}
+// we take in a seperate port since this is a private facing api only. the external connection is
+// needed only to check what url should be used for assets
+pub async fn start_server<T: networking::ConnectionGuard>(
+    connection: &T,
+    port: u16,
+) -> std::io::Result<()> {
     let addr = format!("127.0.0.1:{}", port);
-    let mut app = tide::new();
+    let mut app = tide::with_state(State {
+        public_addr: format!("http://{}:{}", connection.get_addr(), connection.get_port()),
+    });
     app.with(tide::log::LogMiddleware::new());
     app.at("/query/folderContent").get(get_folder);
+    app.at("items/:name").get(get_item);
     tide::log::start();
     app.listen(addr).await
 }
@@ -61,7 +75,38 @@ fn read_single_param<T: FromStr, R>(req: tide::Request<R>, name: &str) -> Result
     })
 }
 
-async fn get_folder(req: tide::Request<()>) -> tide::Result<Animation> {
+async fn get_item(req: tide::Request<State>) -> tide::Result<tide::Body> {
+    static PATH: LazyLock<Option<PathBuf>> = LazyLock::new(get_item_store_path);
+    let hash = req.param("name")?;
+    let p = PATH.as_ref().ok_or(tide::Error::from_str(
+        InternalServerError,
+        "Error while getting item store path, you will not be able to spawn items",
+    ))?;
+    let file = smol::fs::read(p.join(hash)).await;
+    match file {
+        Err(e) => match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                Err(tide::Error::from_str(NotFound, "Item doesn't exist"))
+            }
+            e => Err(tide::Error::from_str(
+                InternalServerError,
+                format!("Error while reading item: {e}"),
+            )),
+        },
+        Ok(file) => {
+            let data = std::io::Cursor::new(file);
+            let bson_data = read_bson_from_brson_bytes(data)?;
+            let mut bson = bson::Document::from_reader(bson_data)?;
+            replace_packdbs_from_doc(&mut bson, &req.state().public_addr);
+            let mut out: Vec<u8> = Vec::new();
+            brson_from_bson(bson, &mut out)?;
+            let response = tide::Body::from_bytes(out);
+            Ok(response)
+        }
+    }
+}
+
+async fn get_folder(req: tide::Request<State>) -> tide::Result<Animation> {
     let mut db = DB.lock().await;
     let folder_id: i64 = read_single_param(req, "folderId")?;
     let folder = get_folder_by_id(&mut db, folder_id).ok();

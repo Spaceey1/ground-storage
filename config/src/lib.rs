@@ -42,3 +42,8 @@ pub fn get_item_store_path() -> Option<PathBuf> {
     };
     Some(path)
 }
+
+pub fn get_upload_watch_dir() -> Option<PathBuf> {
+    // TODO
+    None
+}

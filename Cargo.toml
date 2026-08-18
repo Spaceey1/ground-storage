@@ -9,3 +9,5 @@ interface-server = { path = "./interface-server" }
 config = { path = "./config" }
 animx-builder = { path = "./animx-builder" }
 smol = "2.0.2"
+file-watcher = { path = "./file-watcher" }
+networking = { path = "./networking" }

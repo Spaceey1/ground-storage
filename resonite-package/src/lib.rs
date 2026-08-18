@@ -7,14 +7,17 @@ mod tests;
 use std::{
     error::Error,
     fmt::Display,
-    io::Read,
+    io::{Read, Write},
     ops::Deref,
     path::{Path, PathBuf},
 };
 
+use brotli::BrotliResult;
 use config::{get_asset_store_path, get_item_store_path};
 
 use crate::FileCorruptError::{BsonError, JsonError};
+
+const BRSON_HEADER: [u8; 9] = [70u8, 114u8, 68u8, 84u8, 0u8, 0u8, 0u8, 0u8, 3u8];
 
 #[derive(Debug, PartialEq)]
 pub struct ItemAsset {
@@ -24,7 +27,11 @@ pub struct ItemAsset {
 
 impl ItemAsset {
     pub fn get_path(&self) -> Option<PathBuf> {
-        get_item_store_path().map(|p| p.join(&self.hash))
+        get_item_store_path().map(|p| {
+            let mut name = self.hash.clone();
+            name.push_str(".brson");
+            p.join(name)
+        })
     }
 }
 
@@ -68,9 +75,32 @@ impl Display for GetMainItemAssetError {
     }
 }
 
+impl Error for GetMainItemAssetError {}
+
 impl From<bson::error::Error> for GetMainItemAssetError {
     fn from(value: bson::error::Error) -> Self {
         Self::InvalidBson(value)
+    }
+}
+
+pub fn replace_packdbs_from_bson(element: &mut bson::Bson, url: &str) {
+    println!("replacing");
+    if let Some(e) = element.as_str_mut() {
+        println!("found {}", e);
+        *element = bson::Bson::String(e.replace("packdb://", url));
+        println!("replaced with {}", element);
+    } else if let Some(e) = element.as_document_mut() {
+        replace_packdbs_from_doc(e, url);
+    } else if let Some(e) = element.as_array_mut() {
+        for e in e {
+            replace_packdbs_from_bson(e, url);
+        }
+    };
+}
+
+pub fn replace_packdbs_from_doc(element: &mut bson::Document, url: &str) {
+    for (_, e) in element.iter_mut() {
+        replace_packdbs_from_bson(e, url);
     }
 }
 
@@ -79,6 +109,14 @@ impl Package {
         let asset = std::io::Cursor::new(self.item_asset.data.clone());
         let reader = read_bson_from_brson_bytes(asset)?;
         Ok(bson::Document::from_reader(reader)?)
+    }
+    pub fn get_main_item_asset_bson_with_url(
+        &self,
+        url: String,
+    ) -> Result<bson::Document, GetMainItemAssetError> {
+        let mut doc = self.get_main_item_asset_bson()?;
+        replace_packdbs_from_doc(&mut doc, &url);
+        Ok(doc)
     }
 }
 
@@ -128,6 +166,7 @@ impl Display for PackageReadError {
 }
 
 impl Error for PackageReadError {}
+impl Error for FileCorruptError {}
 
 impl From<std::io::Error> for PackageReadError {
     fn from(value: std::io::Error) -> Self {
@@ -165,7 +204,7 @@ impl From<bson::error::Error> for PackageReadError {
     }
 }
 
-pub fn read_package_from_file<P: AsRef<Path>>(path: P) -> Result<Package, PackageReadError> {
+pub fn read_package_from_file(path: impl AsRef<Path>) -> Result<Package, PackageReadError> {
     let archive_bytes = std::fs::read(path.as_ref())?;
     let name = path
         .as_ref()
@@ -180,14 +219,32 @@ pub fn read_package_from_file<P: AsRef<Path>>(path: P) -> Result<Package, Packag
     read_package_from_bytes(archive_bytes.as_ref(), name)
 }
 
-fn read_bson_from_brson_bytes<R: Read>(
+pub fn read_bson_from_brson_bytes<R: Read>(
     mut bytes: R,
 ) -> Result<brotli::Decompressor<R>, GetMainItemAssetError> {
-    let mut dummy = [0; 9];
+    let mut header = [0; 9];
     bytes
-        .read_exact(&mut dummy)
+        .read_exact(&mut header)
         .map_err(|_| GetMainItemAssetError::ImproperlyCompressed)?;
+    if header != BRSON_HEADER {
+        return Err(GetMainItemAssetError::ImproperlyCompressed);
+    }
     Ok(brotli::Decompressor::new(bytes, 1024))
+}
+
+pub fn brson_from_bson<T: Write>(
+    bson: impl Into<bson::Document>,
+    into: &mut T,
+) -> bson::error::Result<()> {
+    let bson = bson.into();
+    let buffer_size = 4096;
+    let quality = 6; // Default balanced compression level (0 = fast, 11 = best)
+    let lgwin = 22; // Sliding window size (22 is standard default)
+    into.write_all(&BRSON_HEADER)?;
+    let mut writer = brotli::CompressorWriter::new(into, buffer_size, quality, lgwin);
+    bson.to_writer(&mut writer)?;
+    writer.flush()?;
+    Ok(())
 }
 
 pub fn read_package_from_bytes(

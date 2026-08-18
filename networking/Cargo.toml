@@ -1,0 +1,9 @@
+[package]
+name = "networking"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+igd = "0.12.1"
+local-ip-address = "0.6.13"
+smol = "2.0.2"
