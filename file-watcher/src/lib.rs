@@ -1,6 +1,6 @@
-use std::{cell::RefCell, io::Read, path::Path};
-
+use fs2::FileExt;
 use notify::{EventHandler, Watcher};
+use std::path::Path;
 struct ChannelWrapper(smol::channel::Sender<notify::Result<notify::Event>>);
 impl EventHandler for ChannelWrapper {
     fn handle_event(&mut self, event: notify::Result<notify::Event>) {
@@ -46,19 +46,9 @@ pub async fn start_file_watch(dir: impl AsRef<Path>) -> notify::Result<()> {
 }
 
 pub async fn wait_for_zip_write(path: impl AsRef<Path>) -> std::io::Result<()> {
-    loop {
-        let file = smol::fs::read(path.as_ref()).await?;
-        let file_size = file.len();
-        let mut bytes = std::io::Cursor::new(file);
-        // bytes 20 - 24 are the uncompressed size of the zip. https://en.wikipedia.org/wiki/ZIP_(file_format)
-        bytes.set_position(20);
-        let mut size_bytes: [u8; 4] = [0; 4];
-        bytes.read_exact(&mut size_bytes)?;
-        let target_size = u32::from_be_bytes(size_bytes);
-        if target_size == file_size as u32 {
-            return Ok(());
-        } else {
-            smol::Timer::after(std::time::Duration::from_secs(1)).await;
-        };
-    }
+    let file = std::fs::File::open(&path).unwrap();
+    println!("Waiting for lock on {}", path.as_ref().to_string_lossy());
+    smol::unblock(move || file.lock_exclusive()).await?;
+    println!("Done waiting");
+    Ok(())
 }

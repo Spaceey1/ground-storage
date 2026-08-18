@@ -105,14 +105,14 @@ pub fn save_package(
     let main_hash = package.item_asset.hash.clone();
     let item_id = t.last_insert_rowid();
     for asset in package.assets.iter() {
-        t.execute(
-            "INSERT INTO assets (hash) VALUES (?1)",
+        let id = t.query_one(
+            "INSERT INTO assets (hash) VALUES (?1) ON CONFLICT(hash) DO UPDATE SET hash = excluded.hash RETURNING id",
             [asset.hash.clone()],
-        )?;
-        let id = t.last_insert_rowid();
+            |r|r.get::<_, u32>(0),
+        )? ;
         t.execute(
             "INSERT INTO asset_items (asset_id, item_id) VALUES (?1, ?2)",
-            [id, item_id],
+            params![id, item_id],
         )?;
         let path = asset
             .get_path()
