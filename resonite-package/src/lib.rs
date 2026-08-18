@@ -84,11 +84,8 @@ impl From<bson::error::Error> for GetMainItemAssetError {
 }
 
 pub fn replace_packdbs_from_bson(element: &mut bson::Bson, url: &str) {
-    println!("replacing");
     if let Some(e) = element.as_str_mut() {
-        println!("found {}", e);
         *element = bson::Bson::String(e.replace("packdb://", url));
-        println!("replaced with {}", element);
     } else if let Some(e) = element.as_document_mut() {
         replace_packdbs_from_doc(e, url);
     } else if let Some(e) = element.as_array_mut() {
@@ -206,17 +203,7 @@ impl From<bson::error::Error> for PackageReadError {
 
 pub fn read_package_from_file(path: impl AsRef<Path>) -> Result<Package, PackageReadError> {
     let archive_bytes = std::fs::read(path.as_ref())?;
-    let name = path
-        .as_ref()
-        .file_name()
-        .ok_or(PackageReadError::FsError(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "Bad file path",
-        )))?
-        .to_string_lossy()
-        .deref()
-        .to_string();
-    read_package_from_bytes(archive_bytes.as_ref(), name)
+    read_package_from_bytes(archive_bytes.as_ref())
 }
 
 pub fn read_bson_from_brson_bytes<R: Read>(
@@ -247,10 +234,7 @@ pub fn brson_from_bson<T: Write>(
     Ok(())
 }
 
-pub fn read_package_from_bytes(
-    archive_bytes: &[u8],
-    name: String,
-) -> Result<Package, PackageReadError> {
+pub fn read_package_from_bytes(archive_bytes: &[u8]) -> Result<Package, PackageReadError> {
     let cursor = std::io::Cursor::new(archive_bytes);
     let mut archive = zip::ZipArchive::new(cursor)?;
     let mut assets: Vec<Asset> = Vec::new();
@@ -288,8 +272,12 @@ pub fn read_package_from_bytes(
         }
     }
     let main_asset = archive.by_path(main_asset_path)?;
+    let name = main_record
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or(PackageReadError::FileCorrupt(FileCorruptError::Other))?;
     let package = Package {
-        name,
+        name: name.to_string(),
         item_asset: ItemAsset {
             #[allow(clippy::unbuffered_bytes)]
             data: main_asset.bytes().collect::<Result<Vec<u8>, _>>()?,

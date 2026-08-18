@@ -37,7 +37,6 @@ struct Animation(animx_builder::Animation);
 
 impl From<Animation> for tide::Response {
     fn from(val: Animation) -> Self {
-        println!("t");
         let data = to_internal(val.0.encode_animation("response")).unwrap();
         let mut r = tide::Response::new(StatusCode::Ok);
         r.set_body(data);

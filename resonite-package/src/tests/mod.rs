@@ -11,7 +11,6 @@ fn known_package_parses() {
     assert_eq!(
         {
             let bytes = include_bytes!("./Box.resonitepackage");
-            println!("{}", bytes.len());
             read_package_from_bytes(bytes, "test".to_string()).expect("when unpacking")
         },
         Package {
