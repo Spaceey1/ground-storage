@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use brotli::BrotliResult;
 use config::{get_asset_store_path, get_item_store_path};
 use smol::io::{AsyncRead, AsyncReadExt};
 

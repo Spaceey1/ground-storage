@@ -165,7 +165,7 @@ async fn get_folder(req: tide::Request<State>) -> tide::Result<Animation> {
     } else {
         -1
     };
-    let parent_folder = track_from_iter(
+    let _parent_folder = track_from_iter(
         [parent_id].into_iter(),
         "folders".into(),
         "parentFolder".into(),

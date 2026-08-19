@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod migrations;
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct Item {
     id: i64,
     folder_id: Option<i64>,

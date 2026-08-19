@@ -4,17 +4,17 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU16, AtomicU32},
+        atomic::AtomicU32,
     },
 };
 
 use clap::Parser;
 use database::{create_folder, get_folders_by_name, open_database, save_package};
-use event_listener::{Event, EventListener};
+use event_listener::Event;
 use futures::{future::join_all, lock::Mutex};
 use indicatif::ProgressBar;
 use resonite_package::{PACKDB, Package, map_doc, read_bson_from_brson_bytes};
-use smol::{Task, io::AsyncReadExt, lock::RwLock, stream::StreamExt};
+use smol::{io::AsyncReadExt, stream::StreamExt};
 
 #[derive(Parser, Clone, Debug)]
 #[command(version, about, long_about = None)]

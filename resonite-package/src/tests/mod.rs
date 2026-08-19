@@ -1,6 +1,5 @@
-use smol::lock::RwLock;
 
-use crate::{Asset, ItemAsset, Package, read_bson_from_brson_bytes, read_package_from_bytes};
+use crate::{ItemAsset, Package, read_bson_from_brson_bytes, read_package_from_bytes};
 #[test]
 fn known_package_parses() {
     let record_data = include_bytes!("./item_rec");
