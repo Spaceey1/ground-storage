@@ -11,10 +11,10 @@ fn known_package_parses() {
     assert_eq!(
         {
             let bytes = include_bytes!("./Box.resonitepackage");
-            read_package_from_bytes(bytes, "test".to_string()).expect("when unpacking")
+            read_package_from_bytes(bytes).expect("when unpacking")
         },
         Package {
-            name: "test".to_string(),
+            name: "Box".to_string(),
             item_asset: main,
             assets: Vec::new()
         }
