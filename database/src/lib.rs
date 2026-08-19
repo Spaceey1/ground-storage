@@ -8,6 +8,7 @@ use crate::migrations::migrations;
 use rusqlite::{Connection, OptionalExtension, params};
 mod migrations;
 
+#[derive(Clone, Debug)]
 pub struct Item {
     id: i64,
     folder_id: Option<i64>,
@@ -142,6 +143,7 @@ pub fn save_package(
     })
 }
 
+#[derive(Clone, Debug)]
 pub struct Folder {
     id: i64,
     parent_id: Option<i64>,
@@ -175,6 +177,7 @@ pub fn create_folder(
     })
 }
 
+#[derive(Clone, Debug)]
 pub struct FolderContents {
     pub items: Vec<Item>,
     pub folders: Vec<Folder>,
@@ -241,6 +244,25 @@ pub fn get_folder_by_id(conn: &mut Connection, id: i64) -> Result<Option<Folder>
         },
     )
     .optional()
+}
+
+pub fn get_folders_by_name(
+    conn: &mut Connection,
+    parent: Option<&Folder>,
+    name: &str,
+) -> Result<Vec<Folder>, rusqlite::Error> {
+    let mut query = conn.prepare(
+        "SELECT id, parent_folder_id FROM folders WHERE name == ?1 AND parent_folder_id IS ?2",
+    )?;
+    query
+        .query_map(params![name, parent.map(|p| p.id)], |f| {
+            Ok(Folder {
+                id: f.get(0)?,
+                parent_id: f.get(1)?,
+                name: name.to_string(),
+            })
+        })?
+        .collect()
 }
 
 pub fn get_items_by_search(

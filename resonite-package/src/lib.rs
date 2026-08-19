@@ -14,6 +14,7 @@ use std::{
 
 use brotli::BrotliResult;
 use config::{get_asset_store_path, get_item_store_path};
+use smol::io::{AsyncRead, AsyncReadExt};
 
 use crate::FileCorruptError::{BsonError, JsonError};
 
@@ -29,7 +30,9 @@ impl ItemAsset {
     pub fn get_path(&self) -> Option<PathBuf> {
         get_item_store_path().map(|p| {
             let mut name = self.hash.clone();
-            name.push_str(".brson");
+            if !name.ends_with(".brson") {
+                name.push_str(".brson");
+            }
             p.join(name)
         })
     }
@@ -83,22 +86,54 @@ impl From<bson::error::Error> for GetMainItemAssetError {
     }
 }
 
-pub fn replace_packdbs_from_bson(element: &mut bson::Bson, url: &str) {
-    if let Some(e) = element.as_str_mut() {
-        *element = bson::Bson::String(e.replace("packdb://", url));
-    } else if let Some(e) = element.as_document_mut() {
-        replace_packdbs_from_doc(e, url);
-    } else if let Some(e) = element.as_array_mut() {
-        for e in e {
-            replace_packdbs_from_bson(e, url);
-        }
-    };
+pub fn map_bson<F: FnMut(&mut bson::Bson)>(element: &mut bson::Bson, mut op: F) {
+    map_bson_impl(element, &mut op);
 }
 
-pub fn replace_packdbs_from_doc(element: &mut bson::Document, url: &str) {
-    for (_, e) in element.iter_mut() {
-        replace_packdbs_from_bson(e, url);
+pub fn map_doc<F: FnMut(&mut bson::Bson)>(element: &mut bson::Document, mut op: F) {
+    map_doc_impl(element, &mut op);
+}
+
+fn map_bson_impl<F: FnMut(&mut bson::Bson)>(element: &mut bson::Bson, op: &mut F) {
+    op(element);
+    match element {
+        bson::Bson::Document(doc) => map_doc_impl(doc, &mut *op),
+        bson::Bson::Array(arr) => {
+            for e in arr {
+                map_bson_impl(e, &mut *op);
+            }
+        }
+        _ => {}
     }
+}
+
+fn map_doc_impl<F: FnMut(&mut bson::Bson)>(element: &mut bson::Document, op: &mut F) {
+    for (_, e) in element.iter_mut() {
+        map_bson_impl(e, &mut *op);
+    }
+}
+
+pub fn replace_string_from_bson(element: &mut bson::Bson, target: &str, with: &str) {
+    map_bson(element, |e| {
+        if let Some(s) = e.as_str() {
+            *e = bson::Bson::String(s.replace(target, with));
+        }
+    });
+}
+
+pub fn replace_string_from_doc(element: &mut bson::Document, target: &str, with: &str) {
+    for (_, e) in element.iter_mut() {
+        replace_string_from_bson(e, target, with);
+    }
+}
+
+pub const PACKDB: &str = "packdb://";
+
+pub fn replace_packdbs_from_doc(element: &mut bson::Document, url: &str) {
+    replace_string_from_doc(element, PACKDB, url);
+}
+pub fn replace_packdbs_from_bson(element: &mut bson::Bson, url: &str) {
+    replace_string_from_bson(element, PACKDB, url);
 }
 
 impl Package {
@@ -217,6 +252,26 @@ pub fn read_bson_from_brson_bytes<R: Read>(
         return Err(GetMainItemAssetError::ImproperlyCompressed);
     }
     Ok(brotli::Decompressor::new(bytes, 1024))
+}
+
+pub struct Wrapper<R: AsyncRead + Unpin>(R);
+impl<R: AsyncRead + Unpin> Read for Wrapper<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        smol::block_on(self.0.read(buf))
+    }
+}
+pub async fn async_read_bson_from_brson_bytes<R: AsyncRead + Unpin>(
+    mut bytes: R,
+) -> Result<brotli::Decompressor<Wrapper<R>>, GetMainItemAssetError> {
+    let mut header = [0; 9];
+    bytes
+        .read_exact(&mut header)
+        .await
+        .map_err(|_| GetMainItemAssetError::ImproperlyCompressed)?;
+    if header != BRSON_HEADER {
+        return Err(GetMainItemAssetError::ImproperlyCompressed);
+    }
+    Ok(brotli::Decompressor::new(Wrapper(bytes), 1024))
 }
 
 pub fn brson_from_bson<T: Write>(
