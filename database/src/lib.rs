@@ -265,3 +265,38 @@ pub fn get_items_by_search(
         folders: Vec::new(),
     })
 }
+
+pub fn get_item_by_id(conn: &mut Connection, id: i64) -> Result<Option<Item>, rusqlite::Error> {
+    conn.query_one(
+        "SELECT name, folder_id, root FROM items WHERE id IS ?1",
+        [id],
+        |f| {
+            Ok(Item {
+                id,
+                name: f.get(0)?,
+                folder_id: f.get(1)?,
+                main_asset_hash: f.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn delete_item(conn: &mut Connection, item: &Item) -> Result<(), rusqlite::Error> {
+    let t = conn.transaction()?;
+    let rows = t.execute("DELETE FROM items WHERE id = ?1", [item.id])?;
+    if rows == 1 {
+        t.commit()?;
+        if let Some(path) = config::get_item_store_path() {
+            let path = path.join(&item.main_asset_hash);
+            if let Err(e) = std::fs::remove_file(path) {
+                eprintln!("{e}");
+            };
+        };
+        Ok(())
+    } else if rows == 0 {
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    } else {
+        Err(rusqlite::Error::QueryReturnedMoreThanOneRow)
+    }
+}

@@ -3,8 +3,8 @@ use std::{error::Error, path::PathBuf, str::FromStr, sync::LazyLock};
 use animx_builder::track_from_iter;
 use config::get_item_store_path;
 use database::{
-    FolderContents, create_folder, get_folder_by_id, get_items_by_search, open_database,
-    read_folder,
+    FolderContents, create_folder, get_folder_by_id, get_item_by_id,
+    get_items_by_search, open_database, read_folder,
 };
 use resonite_package::{brson_from_bson, read_bson_from_brson_bytes, replace_packdbs_from_doc};
 use rusqlite::Connection;
@@ -35,6 +35,7 @@ pub async fn start_server<T: networking::ConnectionGuard>(
     app.at("items/:name").get(get_item);
     app.at("/addFolder").post(add_folder);
     app.at("/query/search").get(search);
+    app.at("/removeItem").post(delete_item);
     tide::log::start();
     app.listen(addr).await
 }
@@ -197,4 +198,15 @@ async fn search(req: tide::Request<State>) -> tide::Result<Animation> {
     let user_query: String = read_single_param(req, "query")?;
     let mut db = DB.lock().await;
     Ok(get_items_by_search(&mut db, &user_query)?.into())
+}
+
+async fn delete_item(req: tide::Request<State>) -> tide::Result<String> {
+    let item_id: i64 = read_single_param(req, "itemId")?;
+    let mut db = DB.lock().await;
+    let item = get_item_by_id(&mut db, item_id)?.ok_or(tide::Error::from_str(
+        tide::StatusCode::NotFound,
+        "Item with specified id not found.",
+    ))?;
+    database::delete_item(&mut db, &item)?;
+    Ok("ok".into())
 }
