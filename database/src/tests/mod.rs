@@ -11,6 +11,7 @@ fn can_connect() {
 #[test]
 fn can_save() {
     let tdir = tempdir().unwrap();
+    println!("{:?}", tdir);
     let path = tdir.path();
     let mut db = open_database(path.join("test.db")).unwrap();
     let package = read_package_from_file("./src/tests/Box.resonitepackage").unwrap();

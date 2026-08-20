@@ -19,6 +19,7 @@ pub fn migrations() -> Migrations<'static> {
               folder_id INTEGER,
               name TEXT NOT NULL,
               root TEXT NOT NULL,
+              saved_at INTEGER NOT NULL,
               FOREIGN KEY(folder_id) REFERENCES folders(id)
             );
             

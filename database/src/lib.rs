@@ -2,11 +2,21 @@
 mod tests;
 
 use resonite_package::{self, Package};
-use std::{error::Error, fmt::Display, io::ErrorKind, path::Path};
+use std::{
+    error::Error,
+    fmt::Display,
+    io::ErrorKind,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use crate::migrations::migrations;
 use rusqlite::{Connection, OptionalExtension, params};
 mod migrations;
+
+fn millis_to_system_time(millis: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(millis as u64)
+}
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -15,6 +25,7 @@ pub struct Item {
     folder_id: Option<i64>,
     pub main_asset_hash: String,
     pub name: String,
+    pub save_time: SystemTime,
 }
 
 impl Item {
@@ -101,8 +112,17 @@ pub fn save_package(
     let t = conn.transaction()?;
     let folder_id = folder.map(|folder| folder.id);
     t.execute(
-        "INSERT INTO items (folder_id, name, root) VALUES (?1, ?2, ?3)",
-        params![folder_id, package.name, package.item_asset.hash],
+        "INSERT INTO items (folder_id, name, root, saved_at) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            folder_id,
+            package.name,
+            package.item_asset.hash,
+            package
+                .save_time
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+        ],
     )?;
     let main_hash = package.item_asset.hash.clone();
     let item_id = t.last_insert_rowid();
@@ -113,7 +133,7 @@ pub fn save_package(
             |r|r.get::<_, u32>(0),
         )? ;
         t.execute(
-            "INSERT INTO asset_items (asset_id, item_id) VALUES (?1, ?2)",
+            "INSERT INTO asset_items (asset_id, item_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
             params![id, item_id],
         )?;
         let path = asset
@@ -141,6 +161,7 @@ pub fn save_package(
         main_asset_hash: main_hash,
         name: package.name.clone(),
         folder_id,
+        save_time: package.save_time,
     })
 }
 
@@ -199,12 +220,14 @@ pub fn read_folder(
     })?;
     let folders = folder_iter.collect::<Result<Vec<Folder>, rusqlite::Error>>()?;
 
-    let mut query = conn.prepare("SELECT id, name, root FROM items where folder_id IS ?1")?;
+    let mut query =
+        conn.prepare("SELECT id, name, root, saved_at FROM items where folder_id IS ?1")?;
     let item_iiter = query.query_map([folder_id], |row| {
         Ok(Item {
             id: row.get(0)?,
             name: row.get(1)?,
             main_asset_hash: row.get(2)?,
+            save_time: millis_to_system_time(row.get(3)?),
             folder_id,
         })
     })?;
@@ -271,7 +294,7 @@ pub fn get_items_by_search(
     user_query: &str,
 ) -> Result<FolderContents, rusqlite::Error> {
     let mut query =
-        conn.prepare("SELECT id, name, root, folder_id FROM items WHERE name LIKE ?1")?;
+        conn.prepare("SELECT id, name, root, folder_id, saved_at FROM items WHERE name LIKE ?1")?;
     let search_pattern = format!("%{user_query}%");
     let items: Result<Vec<Item>, rusqlite::Error> = query
         .query_map([search_pattern], |row| {
@@ -279,6 +302,7 @@ pub fn get_items_by_search(
                 id: row.get(0)?,
                 name: row.get(1)?,
                 main_asset_hash: row.get(2)?,
+                save_time: millis_to_system_time(row.get(3)?),
                 folder_id: row.get(3)?,
             })
         })?
@@ -291,13 +315,14 @@ pub fn get_items_by_search(
 
 pub fn get_item_by_id(conn: &mut Connection, id: i64) -> Result<Option<Item>, rusqlite::Error> {
     conn.query_one(
-        "SELECT name, folder_id, root FROM items WHERE id IS ?1",
+        "SELECT name, folder_id, root, saved_at FROM items WHERE id IS ?1",
         [id],
         |f| {
             Ok(Item {
                 id,
                 name: f.get(0)?,
                 folder_id: f.get(1)?,
+                save_time: millis_to_system_time(f.get(3)?),
                 main_asset_hash: f.get(2)?,
             })
         },

@@ -2,10 +2,7 @@ use std::{
     fmt::Display,
     ops::Deref,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::AtomicU32,
-    },
+    sync::{Arc, atomic::AtomicU32},
 };
 
 use clap::Parser;
@@ -13,7 +10,10 @@ use database::{create_folder, get_folders_by_name, open_database, save_package};
 use event_listener::Event;
 use futures::{future::join_all, lock::Mutex};
 use indicatif::ProgressBar;
-use resonite_package::{PACKDB, Package, map_doc, read_bson_from_brson_bytes};
+use resonite_package::{
+    Asset, PACKDB, Package, brson_from_bson, map_doc, read_bson_from_brson_bytes,
+    replace_string_from_doc,
+};
 use smol::{io::AsyncReadExt, stream::StreamExt};
 
 #[derive(Parser, Clone, Debug)]
@@ -127,6 +127,11 @@ fn main() {
                             decrement_file_handle_count(&event);
                             return;
                         };
+                        let save_time = file_handle
+                            .metadata()
+                            .await
+                            .map(|t| t.created().unwrap())
+                            .unwrap_or(std::time::SystemTime::now());
                         drop(file_handle);
                         decrement_file_handle_count(&event);
                         let Ok(reader) = read_bson_from_brson_bytes(std::io::Cursor::new(&data))
@@ -141,18 +146,15 @@ fn main() {
                             .strip_suffix(".brson")
                             .unwrap_or(&file_name)
                             .to_string();
-                        let mut item = Package {
-                            name: doc["Object"]["Name"]["Data"]
-                                .as_str()
-                                .unwrap_or("Recovered item")
-                                .to_string(),
-                            item_asset: resonite_package::ItemAsset { data, hash },
-                            assets: Vec::new(),
-                        };
+                        let mut assets = Vec::<Asset>::new();
+                        if should_replace {
+                            replace_string_from_doc(&mut doc, &args.prefix, "packdb://");
+                        }
                         map_doc(&mut doc, |e| {
                             smol::block_on(async {
                                 let Some(s) = e.as_str() else { return };
-                                let Some(hash) = s.strip_prefix(&args.prefix) else {
+                                let prefix = format!("@{}/", args.prefix);
+                                let Some(hash) = s.strip_prefix("@packdb:///") else {
                                     return;
                                 };
                                 wait_for_file_handle(&event).await;
@@ -163,15 +165,26 @@ fn main() {
                                     return;
                                 };
                                 decrement_file_handle_count(&event);
-                                item.assets.push(resonite_package::Asset {
+                                assets.push(resonite_package::Asset {
                                     data: asset_data,
                                     hash: hash.to_string(),
                                 });
-                                if should_replace {
-                                    *e = bson::Bson::String(format!("{}{}", PACKDB, hash));
-                                }
                             })
                         });
+                        let name = doc["Object"]["Name"]["Data"]
+                            .as_str()
+                            .unwrap_or("Recovered item")
+                            .to_string();
+                        let mut data = Vec::<u8>::new();
+                        if brson_from_bson(doc, &mut data).is_err() {
+                            return;
+                        };
+                        let item = Package {
+                            name,
+                            item_asset: resonite_package::ItemAsset { data, hash },
+                            assets,
+                            save_time,
+                        };
                         {
                             let mut db = db.lock().await;
                             save_package(&mut db, &item, Some(&folder)).unwrap();

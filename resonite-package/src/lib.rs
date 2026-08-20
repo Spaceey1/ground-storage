@@ -60,6 +60,7 @@ pub struct Package {
     pub name: String,
     pub item_asset: ItemAsset,
     pub assets: Vec<Asset>,
+    pub save_time: std::time::SystemTime
 }
 
 #[derive(Debug)]
@@ -338,6 +339,7 @@ pub fn read_package_from_bytes(archive_bytes: &[u8]) -> Result<Package, PackageR
             hash: main_asset_hash.into(),
         },
         assets,
+        save_time: std::time::SystemTime::now()
     };
     package.get_main_item_asset_bson()?; // check if unmodified package has valid bson for main asset
     Ok(package)

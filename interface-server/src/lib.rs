@@ -3,8 +3,8 @@ use std::{error::Error, path::PathBuf, str::FromStr, sync::LazyLock};
 use animx_builder::track_from_iter;
 use config::get_item_store_path;
 use database::{
-    FolderContents, create_folder, get_folder_by_id, get_item_by_id,
-    get_items_by_search, open_database, read_folder,
+    FolderContents, create_folder, get_folder_by_id, get_item_by_id, get_items_by_search,
+    open_database, read_folder,
 };
 use resonite_package::{brson_from_bson, read_bson_from_brson_bytes, replace_packdbs_from_doc};
 use rusqlite::Connection;
@@ -58,7 +58,8 @@ impl From<animx_builder::Animation> for Animation {
 }
 
 impl From<FolderContents> for Animation {
-    fn from(value: FolderContents) -> Self {
+    fn from(mut value: FolderContents) -> Self {
+        value.items.sort_by_key(|prev| prev.save_time);
         let folder_ids = track_from_iter(
             value.folders.iter().map(|f| f.get_id() as i32),
             "folders".into(),
@@ -176,7 +177,7 @@ async fn get_folder(req: tide::Request<State>) -> tide::Result<Animation> {
         "folders".into(),
         "parentFolder".into(),
     );
-    Ok(anim.into())
+    Ok(anim)
 }
 
 async fn add_folder(req: tide::Request<State>) -> tide::Result<String> {
