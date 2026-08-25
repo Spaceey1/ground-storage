@@ -1,4 +1,10 @@
-use std::{error::Error, path::PathBuf, str::FromStr, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    fmt::Debug,
+    path::PathBuf,
+    str::FromStr,
+    sync::LazyLock,
+};
 
 use animx_builder::track_from_iter;
 use config::get_item_store_path;
@@ -10,7 +16,8 @@ use resonite_package::{brson_from_bson, read_bson_from_brson_bytes, replace_pack
 use rusqlite::Connection;
 use serde::Deserialize;
 use smol::lock::Mutex;
-use tide::StatusCode::{self, InternalServerError, NotFound};
+use trillium::{Conn, Handler, conn_try, conn_unwrap};
+use trillium_router::RouterConnExt;
 
 pub static DB: LazyLock<Mutex<Connection>> = LazyLock::new(|| {
     Mutex::new(open_database(config::get_data_path().unwrap().join("data.db")).unwrap())
@@ -22,32 +29,35 @@ struct State {
 }
 // we take in a seperate port since this is a private facing api only. the external connection is
 // needed only to check what url should be used for assets
-pub async fn start_server<T: networking::ConnectionGuard>(
+pub fn start_server<T: networking::ConnectionGuard>(
     connection: &T,
     port: u16,
-) -> std::io::Result<()> {
-    let addr = format!("127.0.0.1:{}", port);
-    let mut app = tide::with_state(State {
-        public_addr: format!("http://{}:{}", connection.get_addr(), connection.get_port()),
-    });
-    app.with(tide::log::LogMiddleware::new());
-    app.at("/query/folderContent").get(get_folder);
-    app.at("items/:name").get(get_item);
-    app.at("/addFolder").post(add_folder);
-    app.at("/query/search").get(search);
-    app.at("/removeItem").post(delete_item);
-    tide::log::start();
-    app.listen(addr).await
+) -> impl Future<Output = ()> {
+    trillium_smol::config()
+        .with_host("127.0.0.1")
+        .with_port(port)
+        .with_shared_state(State {
+            public_addr: format!("http://{}:{}", connection.get_addr(), connection.get_port()),
+        })
+        .run_async((
+            trillium_logger::logger(),
+            trillium_router::router()
+                .get("/query/folderContent", get_folder)
+                .get("/items/:name", get_item)
+                .get("/addFolder", add_folder)
+                .get("/query/search", search)
+                .get("/removeItem", delete_item),
+        ))
 }
 
 struct Animation(animx_builder::Animation);
 
-impl From<Animation> for tide::Response {
-    fn from(val: Animation) -> Self {
-        let data = to_internal(val.0.encode_animation("response")).unwrap();
-        let mut r = tide::Response::new(StatusCode::Ok);
-        r.set_body(data);
-        r
+impl Handler for Animation {
+    async fn run(&self, conn: Conn) -> Conn {
+        let data = conn_try!(self.0.encode_animation("response"), conn);
+        conn.with_response_header("content-type", "application/x-custom-format")
+            .with_status(200)
+            .with_body(data)
     }
 }
 
@@ -101,66 +111,43 @@ impl From<FolderContents> for Animation {
     }
 }
 
-fn to_internal<E: Error + Send + Sync + 'static, T>(result: Result<T, E>) -> tide::Result<T> {
-    result.map_err(|e| {
-        eprintln!("{e}");
-        tide::Error::new(InternalServerError, e)
-    })
+fn read_single_query_param<T: FromStr>(conn: &Conn, name: &str) -> Option<T> {
+    serde_urlencoded::from_str::<HashMap<String, String>>(conn.querystring())
+        .ok()
+        .and_then(|mut v| v.remove(name).and_then(|v| v.parse::<T>().ok()))
 }
 
-fn read_single_param<T: FromStr, R>(req: tide::Request<R>, name: &str) -> Result<T, tide::Error> {
-    let (_, folder_id) =
-        req.url()
-            .query_pairs()
-            .find(|(k, _)| k == name)
-            .ok_or(tide::Error::from_str(
-                tide::StatusCode::BadRequest,
-                format!("{} not set", name),
-            ))?;
-    folder_id.parse::<T>().map_err(|_| {
-        tide::Error::from_str(
-            StatusCode::BadRequest,
-            format!("{} was not valid type", name),
-        )
-    })
-}
-
-async fn get_item(req: tide::Request<State>) -> tide::Result<tide::Body> {
+async fn get_item(conn: Conn) -> Conn {
+    println!("a");
     static PATH: LazyLock<Option<PathBuf>> = LazyLock::new(get_item_store_path);
-    let hash = req.param("name")?;
-    let p = PATH.as_ref().ok_or(tide::Error::from_str(
-        InternalServerError,
-        "Error while getting item store path, you will not be able to spawn items",
-    ))?;
+    let public_url = &conn_unwrap!(conn.shared_state::<State>(), conn).public_addr;
+    println!("hash");
+    let hash: &str = conn_unwrap!(conn.param("name"), conn);
+    println!("{hash}");
+    let p = conn_unwrap!(PATH.as_ref(), conn);
     let file = smol::fs::read(p.join(hash)).await;
     match file {
         Err(e) => match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                Err(tide::Error::from_str(NotFound, "Item doesn't exist"))
-            }
-            e => Err(tide::Error::from_str(
-                InternalServerError,
-                format!("Error while reading item: {e}"),
-            )),
+            std::io::ErrorKind::NotFound => conn.with_status(404),
+            e => conn.with_status(500).with_body(e.to_string()),
         },
         Ok(file) => {
             let data = std::io::Cursor::new(file);
-            let bson_data = read_bson_from_brson_bytes(data)?;
-            let mut bson = bson::Document::from_reader(bson_data)?;
-            replace_packdbs_from_doc(&mut bson, &req.state().public_addr);
+            let bson_data = conn_try!(read_bson_from_brson_bytes(data), conn);
+            let mut bson = conn_try!(bson::Document::from_reader(bson_data), conn);
+            replace_packdbs_from_doc(&mut bson, public_url);
             let mut out: Vec<u8> = Vec::new();
-            brson_from_bson(bson, &mut out)?;
-            let response = tide::Body::from_bytes(out);
-            Ok(response)
+            conn_try!(brson_from_bson(bson, &mut out), conn);
+            conn.ok(out)
         }
     }
 }
 
-async fn get_folder(req: tide::Request<State>) -> tide::Result<Animation> {
+async fn get_folder(conn: Conn) -> Conn {
     let mut db = DB.lock().await;
-    let folder_id: i64 = read_single_param(req, "folderId")?;
-    let folder = get_folder_by_id(&mut db, folder_id)?;
-    let folder_contents = to_internal(read_folder(&mut db, folder.as_ref()))?;
+    let folder_id: i64 = conn_unwrap!(read_single_query_param(&conn, "folderId"), conn);
+    let folder = conn_try!(get_folder_by_id(&mut db, folder_id), conn);
+    let folder_contents = conn_try!(read_folder(&mut db, folder.as_ref()), conn);
     let parent_id = if let Some(folder) = folder {
         folder.get_parent_id().map(|id| id as i32).unwrap_or(0)
     } else {
@@ -177,10 +164,10 @@ async fn get_folder(req: tide::Request<State>) -> tide::Result<Animation> {
         "folders".into(),
         "parentFolder".into(),
     );
-    Ok(anim)
+    anim.run(conn).await
 }
 
-async fn add_folder(req: tide::Request<State>) -> tide::Result<String> {
+async fn add_folder(conn: Conn) -> Conn {
     #[derive(Deserialize, Debug)]
     struct AddFolderParam {
         #[serde(rename = "folderName")]
@@ -189,25 +176,30 @@ async fn add_folder(req: tide::Request<State>) -> tide::Result<String> {
         folder_id: i64,
     }
     let mut db = DB.lock().await;
-    let params = req.query::<AddFolderParam>()?;
-    let folder = get_folder_by_id(&mut db, params.folder_id)?;
-    let new = create_folder(&mut db, params.folder_name, folder.as_ref())?;
-    Ok(new.get_id().to_string())
+    let params = conn_try!(
+        serde_urlencoded::from_str::<AddFolderParam>(conn.querystring()),
+        conn
+    );
+    let folder = conn_try!(get_folder_by_id(&mut db, params.folder_id), conn);
+    let new = conn_try!(
+        create_folder(&mut db, params.folder_name, folder.as_ref()),
+        conn
+    );
+    conn.ok(new.get_id().to_string())
 }
 
-async fn search(req: tide::Request<State>) -> tide::Result<Animation> {
-    let user_query: String = read_single_param(req, "query")?;
+async fn search(conn: Conn) -> Conn {
+    let user_query: String = conn_unwrap!(read_single_query_param(&conn, "query"), conn);
     let mut db = DB.lock().await;
-    Ok(get_items_by_search(&mut db, &user_query)?.into())
+    Animation::from(conn_try!(get_items_by_search(&mut db, &user_query), conn))
+        .run(conn)
+        .await
 }
 
-async fn delete_item(req: tide::Request<State>) -> tide::Result<String> {
-    let item_id: i64 = read_single_param(req, "itemId")?;
+async fn delete_item(conn: Conn) -> Conn {
+    let item_id: i64 = conn_unwrap!(read_single_query_param(&conn, "itemId"), conn);
     let mut db = DB.lock().await;
-    let item = get_item_by_id(&mut db, item_id)?.ok_or(tide::Error::from_str(
-        tide::StatusCode::NotFound,
-        "Item with specified id not found.",
-    ))?;
-    database::delete_item(&mut db, &item)?;
-    Ok("ok".into())
+    let item = conn_unwrap!(conn_try!(get_item_by_id(&mut db, item_id), conn), conn);
+    conn_try!(database::delete_item(&mut db, &item), conn);
+    conn.ok("ok")
 }

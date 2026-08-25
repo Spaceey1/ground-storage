@@ -56,7 +56,7 @@ fn encode_anim_string(s: &str, is_value: bool) -> Vec<u8> {
 }
 
 /// Trait defining supported keyframe value types.
-pub trait AnimValue {
+pub trait AnimValue: Send + Sync {
     fn type_code() -> AnimTypeId;
     fn encode_value(&self) -> Vec<u8>;
 }
@@ -98,7 +98,7 @@ impl AnimValue for f32 {
 }
 
 #[derive(Debug, Clone)]
-pub struct KeyFrame<T> {
+pub struct KeyFrame<T: AnimValue> {
     pub position: f32,
     pub value: T,
 }
@@ -118,7 +118,7 @@ pub trait AnimationTrackWrapper {
 }
 
 #[derive(Debug, Clone)]
-pub struct AnimationTrack<T> {
+pub struct AnimationTrack<T: AnimValue> {
     pub node: String,
     pub property: String,
     pub keyframes: Vec<KeyFrame<T>>,
@@ -163,7 +163,7 @@ impl<T: AnimValue> AnimationTrackWrapper for AnimationTrack<T> {
 
 #[derive(Default)]
 pub struct Animation {
-    pub tracks: Vec<Box<dyn AnimationTrackWrapper>>,
+    pub tracks: Vec<Box<dyn AnimationTrackWrapper + Sync + Send>>,
 }
 
 impl Animation {

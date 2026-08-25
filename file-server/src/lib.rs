@@ -1,13 +1,24 @@
 use std::path::Path;
 
+use trillium::Handler;
+use trillium_logger::Logger;
+use trillium_static::StaticFileHandler;
+
+fn app(asset_folder: impl AsRef<Path>) -> impl Handler {
+    (
+        Logger::new(),
+        StaticFileHandler::new(asset_folder)
+    )
+}
+
 /// Public facing server, serves only static assets
 pub async fn start_server<T: networking::ConnectionGuard>(
     asset_folder: impl AsRef<Path>,
     conn: &T,
 ) {
-    let mut app = tide::new();
-    app.at("/").serve_dir(asset_folder).unwrap();
-    app.listen(format!("0.0.0.0:{}", conn.get_port()))
-        .await
-        .unwrap();
+    trillium_smol::config()
+        .with_host("0.0.0.0")
+        .with_port(conn.get_port())
+        .run_async(app(asset_folder))
+        .await;
 }

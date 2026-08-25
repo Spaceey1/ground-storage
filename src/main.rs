@@ -19,7 +19,6 @@ fn main() {
             let connection = connection;
             interface_server::start_server(connection.as_ref(), 7000)
                 .await
-                .unwrap();
         })
         .await;
     })
