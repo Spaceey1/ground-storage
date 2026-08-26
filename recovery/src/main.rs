@@ -153,7 +153,6 @@ fn main() {
                         map_doc(&mut doc, |e| {
                             smol::block_on(async {
                                 let Some(s) = e.as_str() else { return };
-                                let prefix = format!("@{}/", args.prefix);
                                 let Some(hash) = s.strip_prefix("@packdb:///") else {
                                     return;
                                 };
