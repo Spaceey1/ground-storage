@@ -31,28 +31,43 @@ pub async fn start_file_watch(dir: impl AsRef<Path>) -> notify::Result<()> {
                 eprintln!("Watch dir error: {e}")
             }
             Ok(event) => {
-                if event.kind == notify::EventKind::Create(notify::event::CreateKind::File) {
-                    for path in event.paths {
-                        let mut conn = interface_server::DB.lock().await;
-                        let id = get_focused_id();
-                        let Ok(folder) = get_folder_by_id(&mut conn, id) else {
-                            eprint!("Folder {} doesn't exist!", id);
+                if event.kind != notify::EventKind::Create(notify::event::CreateKind::File) {
+                    continue;
+                }
+                for path in event.paths {
+                    let mut conn = interface_server::DB.lock().await;
+                    let id = get_focused_id();
+                    let folder = match get_folder_by_id(&mut conn, id) {
+                        Ok(Some(folder)) => folder,
+                        Ok(None) => {
+                            eprintln!("Folder {id} doesn't exist");
                             continue;
-                        };
-                        wait_for_zip_write(&path).await.unwrap();
-                        match resonite_package::read_package_from_file(&path) {
-                            Ok(package) => {
-                                match database::save_package(&mut conn, &package, folder.as_ref()) {
-                                    Ok(_) => {
-                                        if let Err(e) = smol::fs::remove_file(path).await {
-                                            eprintln!("Couldn't remove file: {e}")
-                                        };
-                                    }
-                                    Err(e) => eprintln!("{e}"),
-                                }
-                            }
-                            Err(e) => eprintln!("{e}"),
                         }
+                        Err(e) => {
+                            eprintln!("Failed to get folder {id}: {e}");
+                            continue;
+                        }
+                    };
+                    if let Err(e) = wait_for_zip_write(&path).await {
+                        eprintln!("Failed waiting for zip file {:?}: {e}", path);
+                        continue;
+                    }
+                    let package = match resonite_package::read_package_from_file(&path) {
+                        Ok(package) => package,
+                        Err(e) => {
+                            eprintln!("Failed to read package {:?}: {e}", path);
+                            continue;
+                        }
+                    };
+                    if let Err(e) = database::save_package(&mut conn, &package, Some(&folder)) {
+                        eprintln!("Failed to save package {:?} to folder {id}: {e}", path);
+                        continue;
+                    }
+                    if let Err(e) = smol::fs::remove_file(&path).await {
+                        eprintln!(
+                            "Package {:?} was saved, but couldn't remove the file: {e}",
+                            path
+                        );
                     }
                 }
             }
