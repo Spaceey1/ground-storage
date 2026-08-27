@@ -17,6 +17,7 @@ fn get_focused_id() -> i64 {
     FOCUSED_FOLDER_ID.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Watches `dir` and saves new package files into the currently focused folder.
 pub async fn start_file_watch(dir: impl AsRef<Path>) -> notify::Result<()> {
     let (tx, rx) = smol::channel::unbounded::<notify::Result<notify::Event>>();
     let mut watcher = notify::recommended_watcher(ChannelWrapper(tx))?;
@@ -75,6 +76,7 @@ pub async fn start_file_watch(dir: impl AsRef<Path>) -> notify::Result<()> {
     }
 }
 
+/// Runs a local websocket server that selects which folder new uploads land in.
 pub async fn start_websocket() -> std::io::Result<()> {
     let socket = smol::net::TcpListener::bind("127.0.0.1:8765").await?; // TODO: make configurable
     while let Ok((stream, _)) = socket.accept().await {
@@ -98,6 +100,7 @@ pub async fn start_websocket() -> std::io::Result<()> {
     ))
 }
 
+/// Waits for the exclusive file lock to clear, which means the file finished being written.
 pub async fn wait_for_zip_write(path: impl AsRef<Path>) -> std::io::Result<()> {
     let file = std::fs::File::open(&path).unwrap();
     println!("Waiting for lock on {}", path.as_ref().to_string_lossy());

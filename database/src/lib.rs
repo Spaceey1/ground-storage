@@ -20,6 +20,7 @@ fn millis_to_system_time(millis: i64) -> SystemTime {
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
+/// A saved package and its metadata.
 pub struct Item {
     id: i64,
     folder_id: Option<i64>,
@@ -63,6 +64,7 @@ impl From<rusqlite_migration::Error> for OpenDatabaseError {
     }
 }
 
+/// Opens the database and runs pending migrations.
 pub fn open_database<P>(path: P) -> Result<Connection, OpenDatabaseError>
 where
     P: AsRef<Path>,
@@ -344,6 +346,7 @@ pub fn get_asset_hashes_for_item(
         .collect()
 }
 
+/// Deletes `item` from the database and removes its stored file if it exists.
 pub fn delete_item(conn: &mut Connection, item: &Item) -> Result<(), rusqlite::Error> {
     let t = conn.transaction()?;
     let rows = t.execute("DELETE FROM items WHERE id = ?1", [item.id])?;

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-// TODO: include asset variants in the pakcage. Right now this is not necessarry as I dont't have a
+// TODO: include asset variants in the package. Right now this is not necessarry as I dont't have a
 // way of making resonite use them properly, but it will be necessary once that's solved.
 
 use std::{
@@ -20,6 +20,7 @@ use crate::FileCorruptError::{BsonError, JsonError};
 const BRSON_HEADER: [u8; 9] = [70u8, 114u8, 68u8, 84u8, 0u8, 0u8, 0u8, 0u8, 3u8];
 
 #[derive(Debug, PartialEq)]
+/// Main item asset of a package; a.k.a brson
 pub struct ItemAsset {
     pub data: Vec<u8>,
     pub hash: String,
@@ -38,6 +39,7 @@ impl ItemAsset {
 }
 
 #[derive(PartialEq)]
+/// A supporting asset referenced by a package.
 pub struct Asset {
     pub data: Vec<u8>,
     pub hash: String,
@@ -129,11 +131,13 @@ pub fn replace_string_from_doc(element: &mut bson::Document, target: &str, with:
 
 pub const PACKDB: &str = "packdb://";
 
-pub fn replace_packdbs_from_doc(element: &mut bson::Document, url: &str) {
-    replace_string_from_doc(element, PACKDB, url);
+/// Replaces all instances of "packdb://"
+pub fn replace_packdbs_from_doc(element: &mut bson::Document, with: &str) {
+    replace_string_from_doc(element, PACKDB, with);
 }
-pub fn replace_packdbs_from_bson(element: &mut bson::Bson, url: &str) {
-    replace_string_from_bson(element, PACKDB, url);
+/// Replaces all instances of "packdb://"
+pub fn replace_packdbs_from_bson(element: &mut bson::Bson, with: &str) {
+    replace_string_from_bson(element, PACKDB, with);
 }
 
 impl Package {
@@ -271,6 +275,7 @@ pub fn write_package_to_file(
     Ok(())
 }
 
+/// Decodes brson bytes and returns a brotli decompressor over the payload.
 pub fn read_bson_from_brson_bytes<R: Read>(
     mut bytes: R,
 ) -> Result<brotli::Decompressor<R>, GetMainItemAssetError> {
@@ -290,6 +295,7 @@ impl<R: AsyncRead + Unpin> Read for Wrapper<R> {
         smol::block_on(self.0.read(buf))
     }
 }
+/// Async version of `read_bson_from_brson_bytes`.
 pub async fn async_read_bson_from_brson_bytes<R: AsyncRead + Unpin>(
     mut bytes: R,
 ) -> Result<brotli::Decompressor<Wrapper<R>>, GetMainItemAssetError> {
@@ -304,6 +310,7 @@ pub async fn async_read_bson_from_brson_bytes<R: AsyncRead + Unpin>(
     Ok(brotli::Decompressor::new(Wrapper(bytes), 1024))
 }
 
+/// Encodes a bson document into brson bytes
 pub fn brson_from_bson<T: Write>(
     bson: impl Into<bson::Document>,
     into: &mut T,
@@ -319,6 +326,7 @@ pub fn brson_from_bson<T: Write>(
     Ok(())
 }
 
+/// Parses a .resonitepackage file
 pub fn read_package_from_bytes(archive_bytes: &[u8]) -> Result<Package, PackageReadError> {
     let cursor = std::io::Cursor::new(archive_bytes);
     let mut archive = zip::ZipArchive::new(cursor)?;

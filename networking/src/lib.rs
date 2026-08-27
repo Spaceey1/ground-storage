@@ -6,6 +6,8 @@ mod upnp;
 // once, then should never change so they are thread safe.
 // If you need to make a new connection on a new port etc.
 // the struct should be reinitialized
+/// Trait representing a port open to WAN. This is done with upnp but more implementations/fallbacks
+/// may come in the future.
 pub trait ConnectionGuard: Send + Sync {
     fn get_port(&self) -> u16;
     fn get_addr(&self) -> String;

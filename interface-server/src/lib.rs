@@ -112,6 +112,7 @@ fn read_single_query_param<T: FromStr>(conn: &Conn, name: &str) -> Option<T> {
         .and_then(|mut v| v.remove(name).and_then(|v| v.parse::<T>().ok()))
 }
 
+/// Serves an item asset with `packdb://` references rewritten to the public url.
 async fn get_item(conn: Conn) -> Conn {
     println!("a");
     static PATH: LazyLock<Option<PathBuf>> = LazyLock::new(get_item_store_path);
@@ -199,6 +200,7 @@ async fn delete_item(conn: Conn) -> Conn {
     conn.ok("ok")
 }
 
+/// Exports the requested item as a `.resonitepackage` archive into the export directory.
 async fn export_item(conn: Conn) -> Conn {
     let item_id: i64 = conn_unwrap!(read_single_query_param(&conn, "itemId"), conn);
     let (item, asset_hashes) = {

@@ -5,6 +5,7 @@ use local_ip_address::local_ip;
 use smol::future::race;
 
 use crate::ConnectionGuard;
+/// Holds a UPnP port forwarding; the mapping is removed when this guard is dropped.
 pub struct UPnpGuard {
     message_channel: smol::channel::Sender<()>,
     port: u16,
@@ -49,6 +50,7 @@ fn add_predefined_port(gateway: &igd::Gateway, port: u16) -> Result<(), igd::Add
     )
 }
 
+/// Discovers a UPnP gateway and opens `preferred_port`, keeping the mapping refreshed.
 pub fn add_port(preffered_port: u16) -> Result<UPnpGuard, igd::Error> {
     let gateway = search_gateway(Default::default())?;
     add_predefined_port(&gateway, preffered_port)?;
