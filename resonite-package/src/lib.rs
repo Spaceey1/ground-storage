@@ -241,6 +241,36 @@ pub fn read_package_from_file(path: impl AsRef<Path>) -> Result<Package, Package
     read_package_from_bytes(archive_bytes.as_ref())
 }
 
+/// Writes a package in the Resonite package archive format.
+pub fn write_package_to_file(
+    package: &Package,
+    path: impl AsRef<Path>,
+) -> Result<(), std::io::Error> {
+    let file = std::fs::File::create(path)?;
+    let mut archive = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    let record = serde_json::json!({
+        "id": "R-Main",
+        "assetUri": format!("packdb:///{}", package.item_asset.hash),
+        "name": package.name,
+        "recordType": "object"
+    });
+    archive.start_file("R-Main.record", options)?;
+    serde_json::to_writer(&mut archive, &record)
+        .map_err(std::io::Error::other)?;
+    archive.start_file(
+        format!("Assets/{}", package.item_asset.hash),
+        options,
+    )?;
+    archive.write_all(&package.item_asset.data)?;
+    for asset in &package.assets {
+        archive.start_file(format!("Assets/{}", asset.hash), options)?;
+        archive.write_all(&asset.data)?;
+    }
+    archive.finish()?;
+    Ok(())
+}
+
 pub fn read_bson_from_brson_bytes<R: Read>(
     mut bytes: R,
 ) -> Result<brotli::Decompressor<R>, GetMainItemAssetError> {

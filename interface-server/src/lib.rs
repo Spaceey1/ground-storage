@@ -1,16 +1,10 @@
-use std::{
-    collections::HashMap,
-    fmt::Debug,
-    path::PathBuf,
-    str::FromStr,
-    sync::LazyLock,
-};
+use std::{collections::HashMap, fmt::Debug, path::PathBuf, str::FromStr, sync::LazyLock};
 
 use animx_builder::track_from_iter;
 use config::get_item_store_path;
 use database::{
-    FolderContents, create_folder, get_folder_by_id, get_item_by_id, get_items_by_search,
-    open_database, read_folder,
+    FolderContents, create_folder, get_asset_hashes_for_item, get_folder_by_id, get_item_by_id,
+    get_items_by_search, open_database, read_folder,
 };
 use resonite_package::{brson_from_bson, read_bson_from_brson_bytes, replace_packdbs_from_doc};
 use rusqlite::Connection;
@@ -46,6 +40,7 @@ pub fn start_server<T: networking::ConnectionGuard>(
                 .get("/items/:name", get_item)
                 .get("/addFolder", add_folder)
                 .get("/query/search", search)
+                .get("/exportItem", export_item)
                 .get("/removeItem", delete_item),
         ))
 }
@@ -202,4 +197,57 @@ async fn delete_item(conn: Conn) -> Conn {
     let item = conn_unwrap!(conn_try!(get_item_by_id(&mut db, item_id), conn), conn);
     conn_try!(database::delete_item(&mut db, &item), conn);
     conn.ok("ok")
+}
+
+async fn export_item(conn: Conn) -> Conn {
+    let item_id: i64 = conn_unwrap!(read_single_query_param(&conn, "itemId"), conn);
+    let (item, asset_hashes) = {
+        let mut db = DB.lock().await;
+        let item = conn_try!(get_item_by_id(&mut db, item_id), conn);
+        let Some(item) = item else {
+            return conn.with_status(404);
+        };
+        let asset_hashes = conn_try!(get_asset_hashes_for_item(&mut db, &item), conn);
+        (item, asset_hashes)
+    };
+    let item_store = conn_unwrap!(get_item_store_path(), conn);
+    let item_path = item_store.join(format!("{}.brson", item.main_asset_hash));
+    let item_data = match smol::fs::read(&item_path).await {
+        Ok(data) => data,
+        Err(e) => match e.kind() {
+            std::io::ErrorKind::NotFound => return conn.with_status(404),
+            e => {
+                return conn.with_status(500).with_body(e.to_string());
+            }
+        },
+    };
+    let asset_store = conn_unwrap!(config::get_asset_store_path(), conn);
+    let mut assets = Vec::new();
+    for hash in asset_hashes {
+        let data = match smol::fs::read(asset_store.join(&hash)).await {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return conn
+                    .with_status(404)
+                    .with_body(format!("asset {hash} not found"));
+            }
+            Err(e) => return conn.with_status(500).with_body(e.to_string()),
+        };
+        assets.push(resonite_package::Asset { data, hash });
+    }
+    let package = resonite_package::Package {
+        name: item.name.clone(),
+        item_asset: resonite_package::ItemAsset {
+            data: item_data,
+            hash: item.main_asset_hash.clone(),
+        },
+        assets,
+        save_time: item.save_time,
+    };
+    let export_dir = conn_unwrap!(config::get_export_path(), conn);
+    let output_file_path = export_dir.join(format!("{}.resonitepackage", item.name));
+    if let Err(e) = resonite_package::write_package_to_file(&package, &output_file_path) {
+        return conn.with_status(500).with_body(e.to_string());
+    }
+    conn.ok(output_file_path.to_string_lossy().to_string())
 }

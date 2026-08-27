@@ -330,6 +330,20 @@ pub fn get_item_by_id(conn: &mut Connection, id: i64) -> Result<Option<Item>, ru
     .optional()
 }
 
+pub fn get_asset_hashes_for_item(
+    conn: &mut Connection,
+    item: &Item,
+) -> Result<Vec<String>, rusqlite::Error> {
+    let mut query = conn.prepare(
+        "SELECT assets.hash FROM assets
+         INNER JOIN asset_items ON asset_items.asset_id = assets.id
+         WHERE asset_items.item_id = ?1",
+    )?;
+    query
+        .query_map([item.id], |row| row.get(0))?
+        .collect()
+}
+
 pub fn delete_item(conn: &mut Connection, item: &Item) -> Result<(), rusqlite::Error> {
     let t = conn.transaction()?;
     let rows = t.execute("DELETE FROM items WHERE id = ?1", [item.id])?;
