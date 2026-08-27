@@ -16,8 +16,7 @@ fn main() {
         smol::spawn(file_watcher::start_file_watch(upload_path)).detach();
         let connection2 = connection.clone();
         smol::spawn(async move {
-            let connection = connection2.clone();
-            file_server::start_server(asset_path, connection.as_ref()).await;
+            file_server::start_server(asset_path, connection2.as_ref()).await;
         })
         .detach();
         smol::spawn(async move {
