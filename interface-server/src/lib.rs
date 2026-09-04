@@ -38,10 +38,11 @@ pub fn start_server<T: networking::ConnectionGuard>(
             trillium_router::router()
                 .get("/query/folderContent", get_folder)
                 .get("/items/:name", get_item)
-                .get("/addFolder", add_folder)
+                .post("/addFolder", add_folder)
                 .get("/query/search", search)
                 .get("/exportItem", export_item)
-                .get("/removeItem", delete_item),
+                .get("/removeItem", delete_item)
+                .post("/removeItem", delete_item),
         ))
 }
 
