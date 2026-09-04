@@ -142,22 +142,19 @@ async fn get_item(conn: Conn) -> Conn {
 
 async fn get_folder(conn: Conn) -> Conn {
     let mut db = DB.lock().await;
-    let folder_id: i64 = conn_unwrap!(read_single_query_param(&conn, "folderId"), conn);
+    let folder_id: i64 = read_single_query_param(&conn, "folderId").unwrap_or(-1);
     let folder = conn_try!(get_folder_by_id(&mut db, folder_id), conn);
     let folder_contents = conn_try!(read_folder(&mut db, folder.as_ref()), conn);
-    let parent_id = if let Some(folder) = folder {
-        folder.get_parent_id().map(|id| id as i32).unwrap_or(0)
-    } else {
-        -1
-    };
+    let parent_id = folder.and_then(|f| f.get_parent_id());
+    let parent_id_in_response = parent_id.unwrap_or(-1) as i32;
     let _parent_folder = track_from_iter(
-        [parent_id].into_iter(),
+        [parent_id_in_response].into_iter(),
         "folders".into(),
         "parentFolder".into(),
     );
     let mut anim = Animation::from(folder_contents);
     anim.0 = anim.0.add_track_from_iter(
-        [parent_id].into_iter(),
+        [parent_id_in_response].into_iter(),
         "folders".into(),
         "parentFolder".into(),
     );
@@ -173,10 +170,9 @@ async fn add_folder(conn: Conn) -> Conn {
         folder_id: i64,
     }
     let mut db = DB.lock().await;
-    let params = conn_try!(
-        serde_urlencoded::from_str::<AddFolderParam>(conn.querystring()),
-        conn
-    );
+    let Ok(params) = serde_urlencoded::from_str::<AddFolderParam>(conn.querystring()) else {
+        return conn.with_status(400).with_body("Invalid request");
+    };
     let folder = conn_try!(get_folder_by_id(&mut db, params.folder_id), conn);
     let new = conn_try!(
         create_folder(&mut db, params.folder_name, folder.as_ref()),
@@ -186,7 +182,9 @@ async fn add_folder(conn: Conn) -> Conn {
 }
 
 async fn search(conn: Conn) -> Conn {
-    let user_query: String = conn_unwrap!(read_single_query_param(&conn, "query"), conn);
+    let Some(user_query): Option<String> = read_single_query_param(&conn, "query") else {
+        return conn.with_status(400).with_body("Invalid request");
+    };
     let mut db = DB.lock().await;
     Animation::from(conn_try!(get_items_by_search(&mut db, &user_query), conn))
         .run(conn)
@@ -194,7 +192,9 @@ async fn search(conn: Conn) -> Conn {
 }
 
 async fn delete_item(conn: Conn) -> Conn {
-    let item_id: i64 = conn_unwrap!(read_single_query_param(&conn, "itemId"), conn);
+    let Some(item_id): Option<i64> = read_single_query_param(&conn, "itemId") else {
+        return conn.with_status(400).with_body("Invalid request");
+    };
     let mut db = DB.lock().await;
     let item = conn_unwrap!(conn_try!(get_item_by_id(&mut db, item_id), conn), conn);
     conn_try!(database::delete_item(&mut db, &item), conn);
