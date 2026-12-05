@@ -28,12 +28,15 @@
           };
         };
         crossPkgs = pkgs.pkgsCross.mingwW64;
-        naersk-lib = pkgs.callPackage naersk { };
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
           targets = [
             "x86_64-pc-windows-gnu"
             "x86_64-unknown-linux-gnu"
           ];
+        };
+        naersk-lib = pkgs.callPackage naersk {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
         };
         package = naersk-lib.buildPackage {
           src = ./.;
