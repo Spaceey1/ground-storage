@@ -35,9 +35,13 @@
             "x86_64-unknown-linux-gnu"
           ];
         };
+        package = naersk-lib.buildPackage {
+          src = ./.;
+          meta.mainProgram = "ground-storage";
+        };
       in
       {
-        defaultPackage = naersk-lib.buildPackage ./.;
+        packages.default = package;
         devShell =
           with pkgs;
           mkShell {
@@ -60,5 +64,52 @@
             CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-Lnative=${crossPkgs.windows.pthreads}/lib";
           };
       }
-    );
+    )
+    // {
+      nixosModules.default =
+        {
+          lib,
+          config,
+          pkgs,
+          ...
+        }:
+        let
+          package = self.packages.${pkgs.stdenv.system}.default;
+        in
+        {
+          options = {
+            programs.ground-storage = {
+              openFirewall = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+              };
+              enable = lib.mkEnableOption "Ground storage";
+              service = lib.mkEnableOption "Systemd service";
+            };
+          };
+          config = {
+            networking.firewall = lib.mkIf config.programs.ground-storage.openFirewall {
+              allowedUDPPorts = [ 1900 ];
+              allowedTCPPorts = [ 8000 ];
+            };
+            environment.systemPackages = lib.mkIf config.programs.ground-storage.enable [
+              package
+            ];
+
+            systemd.user.services = {
+              ground-storage = {
+                description = "Ground storage server";
+                after = [ "monado.service" ];
+                wantedBy = [ "monado.service" ];
+                partOf = [ "monado.service" ];
+                unitConfig.ConditionUser = "!root";
+                serviceConfig = {
+                  ExecStart = lib.getExe package;
+                  Restart = "on-abnormal";
+                };
+              };
+            };
+          };
+        };
+    };
 }
