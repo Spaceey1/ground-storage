@@ -91,10 +91,28 @@
             };
           };
           config = {
-            networking.firewall = lib.mkIf config.programs.ground-storage.openFirewall {
-              allowedUDPPorts = [ 1900 ];
-              allowedTCPPorts = [ 8000 ];
-            };
+            networking.firewall = lib.mkMerge [
+              (lib.mkIf config.programs.ground-storage.openFirewall {
+                allowedTCPPorts = [ 8000 ];
+              })
+              # UPnP discovery replies come from port 1900 to an ephemeral
+              # port, so they are new inbound packets. Match on the source
+              # port rather than the destination port.
+              (lib.mkIf
+                (config.programs.ground-storage.openFirewall && config.networking.firewall.backend == "iptables")
+                {
+                  extraCommands = ''
+                    ip46tables -A nixos-fw -p udp --sport 1900 -j nixos-fw-accept
+                  '';
+                }
+              )
+              (lib.mkIf
+                (config.programs.ground-storage.openFirewall && config.networking.firewall.backend == "nftables")
+                {
+                  extraInputRules = "udp sport 1900 accept";
+                }
+              )
+            ];
             environment.systemPackages = lib.mkIf config.programs.ground-storage.enable [
               package
             ];
