@@ -90,7 +90,7 @@
               service = lib.mkEnableOption "Systemd service";
             };
           };
-          config = {
+          config = lib.mkIf config.programs.ground-storage.enable {
             networking.firewall = lib.mkMerge [
               (lib.mkIf config.programs.ground-storage.openFirewall {
                 allowedTCPPorts = [ 8000 ];
@@ -113,7 +113,7 @@
                 }
               )
             ];
-            environment.systemPackages = lib.mkIf config.programs.ground-storage.enable [
+            environment.systemPackages = [
               package
             ];
 
